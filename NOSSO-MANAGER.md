@@ -73,47 +73,55 @@ node scripts/prints.mjs <.env com EVOLUTION_API_URL e EVOLUTION_API_KEY> <instâ
 
 ## Imagem final
 
-`Dockerfile.evolution`: parte de `evoapicloud/evolution-api@sha256:b2712c06…deb3` (a 2.3.8 que roda hoje,
-multi-arquitetura amd64/arm64) e troca **só** `/evolution/manager/dist` pelo build deste fork. Caminho
+`Dockerfile.evolution`: parte de `evoapicloud/evolution-api@sha256:b2712c06…deb3` (a 2.3.8 que roda hoje) e troca **só** `/evolution/manager/dist` pelo build deste fork. Caminho
 conferido no código da 2.3.8: `WORKDIR /evolution` + `COPY ./manager ./manager` no Dockerfile, e
 `ViewsRouter` (`/manager`) e a rota `/assets/*` leem de `process.cwd()/manager/dist`. API, banco,
 variáveis e ENTRYPOINT ficam intactos.
 
-Workflow `.github/workflows/nosso-manager-image.yml` ("Imagem Evolution + nosso Manager"): só roda à mão
-(`workflow_dispatch`). Compila para amd64 e arm64 e publica em:
+O workflow `.github/workflows/nosso-manager-image.yml` ("Imagem Evolution + nosso Manager") monta a imagem
+e faz o deploy. **O deploy é só por ele.**
 
-- `ghcr.io/giovaniquatrini/evolution-api-nosso-manager:2.3.8-nosso-manager`
-- `ghcr.io/giovaniquatrini/evolution-api-nosso-manager:2.3.8-<commit>`
+- **Quando roda:** a cada push na branch `nosso-manager`, menos quando o push mexe só em `prints/**` ou em
+  arquivos `.md`. Também dá para rodar à mão (Actions → Run workflow). Um deploy por vez: um push novo espera
+  o anterior terminar.
+- **Job `build`:** só `linux/amd64` (a VPS é x86_64). Publica no GHCR:
+  - `ghcr.io/giovaniquatrini/evolution-api-nosso-manager:2.3.8-nosso-manager`
+  - `ghcr.io/giovaniquatrini/evolution-api-nosso-manager:2.3.8-<sha7>`
+- **Job `deploy`** (depois do build), por SSH como `root` no nó manager:
+  1. `docker login ghcr.io` com o `GITHUB_TOKEN` do próprio job, passado pela entrada padrão do ssh (não
+     aparece em log nem na linha de comando);
+  2. `docker service update --with-registry-auth --image ghcr.io/giovaniquatrini/evolution-api-nosso-manager:2.3.8-<sha7> evolution_api`.
+     O serviço tem 1 réplica, fica preso no nó manager e usa update stop-first, então o WhatsApp nunca roda em
+     duas cópias. Logo depois, `docker logout ghcr.io`;
+  3. conferência por até 3 min: a task nova precisa estar `Running` com a imagem nova, e
+     `https://apiwp.quatriniconsulting.com.br/manager` e a raiz `https://apiwp.quatriniconsulting.com.br/`
+     precisam responder 200;
+  4. se a conferência ou a troca falhar, o job volta sozinho para `evoapicloud/evolution-api:v2.3.8-antes-2712`
+     (com `--no-resolve-image`, porque essa imagem só existe no nó manager) e termina com erro.
+- **Segredos do repositório** (Settings → Secrets and variables → Actions): `VPS_HOST`, `VPS_SSH_KEY` (chave
+  privada que entra como root) e `VPS_KNOWN_HOSTS` (linha de `ssh-keyscan` do host, conferida). Nenhum é
+  impresso. O pacote no GHCR pode ficar privado, porque a VPS entra com o token do job.
 
 Não use tag no formato `x.y.z` neste fork: o workflow `publish_docker_image.yml` do upstream dispara com ela.
 
 ## Como subir
 
-1. Fazer push da branch `nosso-manager` e rodar o workflow em Actions → "Imagem Evolution + nosso Manager"
-   → Run workflow (branch `nosso-manager`).
-2. Na primeira publicação o pacote no GHCR nasce **privado**. Escolha uma das duas: torná-lo público (GitHub →
-   Packages → evolution-api-nosso-manager → Package settings → Change visibility), ou fazer
-   `docker login ghcr.io` no nó manager da VPS com um token `read:packages` e usar `--with-registry-auth` abaixo.
-3. No nó manager da VPS, trocar só a imagem do serviço `evolution_api`:
+1. Cadastrar os três segredos acima (uma vez só).
+2. Fazer push da branch `nosso-manager`. O workflow compila, publica e troca a imagem do `evolution_api`. O
+   serviço reinicia em 1 a 2 min e as instâncias reconectam sozinhas; banco e variáveis não mudam.
+3. Acompanhar em Actions. Verde quer dizer que a task nova ficou `Running` e que `/manager` e a raiz responderam
+   200. Vermelho no `deploy` quer dizer que o próprio job voltou para a imagem de antes.
 
-   ```bash
-   docker service ls | grep evolution_api        # nome completo do serviço (ex.: evolution_evolution_api)
-   docker service update --image ghcr.io/giovaniquatrini/evolution-api-nosso-manager:2.3.8-<commit> <serviço>
-   ```
-
-   O serviço reinicia em 1 a 2 min: as instâncias reconectam sozinhas e o banco e as variáveis não mudam.
-   Se a stack for gerenciada pelo Portainer, troque a imagem no YAML da stack também, senão o próximo deploy da
-   stack volta para a imagem antiga.
-4. Conferir: `GET /` responde `"version":"2.3.8"` e `/manager` carrega um `index-*.js` diferente de `index-CO3NSIFj.js`.
+Se a stack for gerenciada pelo Portainer, o YAML da stack continua com a imagem antiga, e o próximo deploy da stack
+pelo Portainer desfaz este. Nesse caso, troque a imagem no YAML também.
 
 ## Como voltar
 
-A imagem de antes já está guardada no nó manager da VPS como `evoapicloud/evolution-api:v2.3.8-antes-2712`:
+O próprio workflow volta sozinho quando a conferência falha. Para voltar à mão, a imagem de antes está no nó
+manager como `evoapicloud/evolution-api:v2.3.8-antes-2712`:
 
 ```bash
-docker service update --image evoapicloud/evolution-api:v2.3.8-antes-2712 <serviço>
+docker service update --no-resolve-image --image evoapicloud/evolution-api:v2.3.8-antes-2712 evolution_api
 ```
 
-Também reinicia em 1 a 2 min. Essa tag existe só no nó manager, não num registry. Se o Docker avisar que não
-achou a imagem no registry, acrescente `--no-resolve-image` (o serviço roda no manager, que tem a imagem). Se a
-stack estiver no Portainer, volte a imagem no YAML também.
+Também reinicia em 1 a 2 min. Para subir de novo depois, faça um push na branch ou rode o workflow à mão.

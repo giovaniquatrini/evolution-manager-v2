@@ -1,43 +1,49 @@
-# Compila a imagem final (Evolution API 2.3.8 + o Manager deste fork) e publica no GHCR.
-# Só roda à mão (Actions → "Imagem Evolution + nosso Manager" → Run workflow): os workflows
-# do upstream disparam em main/develop e em tags x.y.z, este não dispara sozinho.
+# Compila a imagem final (Evolution API 2.3.8 + o Manager deste fork), publica no GHCR
+# e troca a imagem do serviço evolution_api na VPS. Deploy só por aqui.
+#
+# Dispara com push na branch nosso-manager (menos quando só mudam prints/ ou .md) ou à mão.
+# Os workflows do upstream disparam em main/develop e em tags x.y.z: não use esses aqui.
 name: Imagem Evolution + nosso Manager
 
 on:
+  push:
+    branches: [nosso-manager]
+    paths-ignore:
+      - "prints/**"
+      - "**.md"
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Tag extra da imagem (além de 2.3.8-nosso-manager e 2.3.8-<commit>)"
-        required: false
-        default: ""
 
 permissions:
   contents: read
   packages: write
 
+# Um deploy por vez; um novo push espera o anterior terminar (nunca corta um deploy no meio).
 concurrency:
   group: nosso-manager-image
   cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/giovaniquatrini/evolution-api-nosso-manager
+  SERVICE: evolution_api
+  ROLLBACK_IMAGE: evoapicloud/evolution-api:v2.3.8-antes-2712
+  API_URL: https://apiwp.quatriniconsulting.com.br
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Nome da imagem
+      - name: Tags da imagem
         id: meta
         run: |
-          owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
-          image="ghcr.io/${owner}/evolution-api-nosso-manager"
-          short="$(git rev-parse --short=7 HEAD)"
-          tags="${image}:2.3.8-nosso-manager,${image}:2.3.8-${short}"
-          if [ -n "${{ inputs.tag }}" ]; then tags="${tags},${image}:${{ inputs.tag }}"; fi
-          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+          tag="2.3.8-${GITHUB_SHA::7}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "tags=${IMAGE}:2.3.8-nosso-manager,${IMAGE}:${tag}" >> "$GITHUB_OUTPUT"
 
-      # A base é multi-arquitetura (amd64 e arm64); o passo final da imagem tem um RUN.
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
       - uses: docker/login-action@v3
@@ -46,12 +52,107 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # A VPS é x86_64: só amd64.
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile.evolution
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEW_IMAGE: ghcr.io/giovaniquatrini/evolution-api-nosso-manager:${{ needs.build.outputs.tag }}
+    steps:
+      - name: Chave SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      # O token vai pela entrada padrão do ssh, nunca na linha de comando (não aparece em log nem em ps).
+      - name: Login no GHCR na VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes \
+            "root@${VPS_HOST}" "docker login ghcr.io -u '${ACTOR}' --password-stdin >/dev/null && echo 'login ok'"
+
+      # Serviço evolution_api: 1 réplica, preso no nó manager, update stop-first (já configurado na stack).
+      - name: Trocar a imagem do serviço
+        id: update
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes "root@${VPS_HOST}" \
+            "docker service update --detach --with-registry-auth --image '${NEW_IMAGE}' '${SERVICE}' >/dev/null; rc=\$?; docker logout ghcr.io >/dev/null; exit \$rc"
+          echo "imagem pedida: ${NEW_IMAGE}"
+
+      - name: Conferir (até 3 min)
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          deadline=$(( $(date +%s) + 180 ))
+          running=""
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            state="$(ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes "root@${VPS_HOST}" \
+              "docker service ps '${SERVICE}' --filter desired-state=running --no-trunc --format '{{.Image}}|{{.CurrentState}}'" || true)"
+            if printf '%s\n' "$state" | grep -F "${NEW_IMAGE}" | grep -q '|Running'; then
+              running="yes"
+              break
+            fi
+            sleep 10
+          done
+          if [ -z "$running" ]; then
+            echo "::error::a task nova não ficou Running em 3 min"
+            printf '%s\n' "$state"
+            exit 1
+          fi
+          echo "task nova Running"
+
+          # A Evolution leva alguns segundos para abrir a porta depois que a task sobe.
+          ok=""
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            manager="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${API_URL}/manager" || true)"
+            root="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${API_URL}/" || true)"
+            echo "manager=${manager} raiz=${root}"
+            if [ "$manager" = "200" ] && [ "$root" = "200" ]; then
+              ok="yes"
+              break
+            fi
+            sleep 10
+          done
+          if [ -z "$ok" ]; then
+            echo "::error::/manager ou a raiz da API não responderam 200 em 3 min"
+            exit 1
+          fi
+          echo "deploy conferido"
+
+      # Só reverte se a troca de imagem chegou a rodar.
+      - name: Reverter para a imagem de antes
+        if: failure() && steps.update.outcome != 'skipped'
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          # A imagem de antes existe só no nó manager (não num registry): --no-resolve-image usa a local.
+          ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes "root@${VPS_HOST}" \
+            "docker logout ghcr.io >/dev/null 2>&1; docker service update --detach --no-resolve-image --image '${ROLLBACK_IMAGE}' '${SERVICE}' >/dev/null"
+          echo "::error::deploy revertido para ${ROLLBACK_IMAGE}"
+          exit 1
+
+      - name: Apagar a chave
+        if: always()
+        run: rm -f ~/.ssh/id_deploy
