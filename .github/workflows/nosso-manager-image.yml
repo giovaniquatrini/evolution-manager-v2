@@ -126,7 +126,7 @@ jobs:
           # A Evolution leva alguns segundos para abrir a porta depois que a task sobe.
           ok=""
           while [ "$(date +%s)" -lt "$deadline" ]; do
-            manager="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${API_URL}/manager" || true)"
+            manager="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${API_URL}/manager/" || true)"
             root="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${API_URL}/" || true)"
             echo "manager=${manager} raiz=${root}"
             if [ "$manager" = "200" ] && [ "$root" = "200" ]; then
@@ -136,7 +136,7 @@ jobs:
             sleep 10
           done
           if [ -z "$ok" ]; then
-            echo "::error::/manager ou a raiz da API não responderam 200 em 3 min"
+            echo "::error::/manager/ ou a raiz da API não responderam 200 em 3 min"
             exit 1
           fi
           echo "deploy conferido"

@@ -94,7 +94,7 @@ e faz o deploy. **O deploy é só por ele.**
      O serviço tem 1 réplica, fica preso no nó manager e usa update stop-first, então o WhatsApp nunca roda em
      duas cópias. Logo depois, `docker logout ghcr.io`;
   3. conferência por até 3 min: a task nova precisa estar `Running` com a imagem nova, e
-     `https://apiwp.quatriniconsulting.com.br/manager` e a raiz `https://apiwp.quatriniconsulting.com.br/`
+     `https://apiwp.quatriniconsulting.com.br/manager/` (com barra no fim: sem ela a resposta é 301) e a raiz `https://apiwp.quatriniconsulting.com.br/`
      precisam responder 200;
   4. se a conferência ou a troca falhar, o job volta sozinho para `evoapicloud/evolution-api:v2.3.8-antes-2712`
      (com `--no-resolve-image`, porque essa imagem só existe no nó manager) e termina com erro.
@@ -109,7 +109,7 @@ Não use tag no formato `x.y.z` neste fork: o workflow `publish_docker_image.yml
 1. Cadastrar os três segredos acima (uma vez só).
 2. Fazer push da branch `nosso-manager`. O workflow compila, publica e troca a imagem do `evolution_api`. O
    serviço reinicia em 1 a 2 min e as instâncias reconectam sozinhas; banco e variáveis não mudam.
-3. Acompanhar em Actions. Verde quer dizer que a task nova ficou `Running` e que `/manager` e a raiz responderam
+3. Acompanhar em Actions. Verde quer dizer que a task nova ficou `Running` e que `/manager/` e a raiz responderam
    200. Vermelho no `deploy` quer dizer que o próprio job voltou para a imagem de antes.
 
 Se a stack for gerenciada pelo Portainer, o YAML da stack continua com a imagem antiga, e o próximo deploy da stack
