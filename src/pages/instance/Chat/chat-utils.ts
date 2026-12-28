@@ -1,3 +1,4 @@
+// Adicionado no fork giovaniquatrini/evolution-manager-v2 (branch nosso-manager). Ver NOSSO-MANAGER.md.
 /** Utilidades de exibição da tela de chat. */
 
 export function hue(s: string): number {

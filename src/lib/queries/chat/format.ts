@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+// Adicionado no fork giovaniquatrini/evolution-manager-v2 (branch nosso-manager). Ver NOSSO-MANAGER.md.
 /**
  * Normalização das mensagens e conversas da Evolution 2.3.x para a tela de chat.
  *

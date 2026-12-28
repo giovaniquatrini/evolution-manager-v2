@@ -1,3 +1,4 @@
+// Modificado no fork giovaniquatrini/evolution-manager-v2 (branch nosso-manager): tela de chat. Ver NOSSO-MANAGER.md.
 import axios from "axios";
 
 import { getToken, TOKEN_ID } from "./token";

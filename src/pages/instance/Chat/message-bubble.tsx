@@ -1,3 +1,4 @@
+// Adicionado no fork giovaniquatrini/evolution-manager-v2 (branch nosso-manager). Ver NOSSO-MANAGER.md.
 import { Check, CheckCheck, Clock, Download, FileText, Forward, MapPin, Mic, Play, User } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -269,7 +270,7 @@ export function MessageBubble({ message, instanceName, isGroup, continued, react
       <div
         className={cn(
           "relative max-w-[78%] rounded-lg px-2.5 py-1.5 shadow-sm transition-colors",
-          bare ? "bg-transparent shadow-none" : mine ? "bg-emerald-100 text-emerald-950 dark:bg-emerald-900/60 dark:text-emerald-50" : "bg-muted text-foreground",
+          bare ? "bg-transparent shadow-none" : mine ? "bg-emerald-100 text-emerald-950 dark:bg-emerald-900/60 dark:text-emerald-50" : "bg-zinc-100 text-foreground dark:bg-zinc-800",
           highlighted && "ring-2 ring-sky-500",
           reactions?.length ? "mb-3" : "",
         )}>
