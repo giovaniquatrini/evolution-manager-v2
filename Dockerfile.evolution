@@ -1,0 +1,26 @@
+# Evolution API 2.3.8 (a mesma imagem que roda hoje) com o Manager deste fork.
+#
+# Troca SÓ o Manager compilado. Na imagem oficial ele fica em /evolution/manager/dist:
+# o Dockerfile da tag 2.3.8 faz WORKDIR /evolution + COPY ./manager ./manager, e a API
+# serve /manager (ViewsRouter) e /assets/* lendo de process.cwd()/manager/dist.
+# Todo o resto (API, node_modules, prisma, ENTRYPOINT) vem intacto da imagem base.
+#
+#   docker build -f Dockerfile.evolution -t evolution-api-nosso-manager .
+
+# O Manager é HTML/JS estático: compila na arquitetura de quem constrói e serve para qualquer uma.
+FROM --platform=$BUILDPLATFORM node:20-alpine AS manager
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY index.html vite.config.ts tsconfig.json tsconfig.app.json tsconfig.node.json postcss.config.js tailwind.config.js components.json ./
+COPY public/ ./public/
+COPY src/ ./src/
+RUN npm run build
+
+# evoapicloud/evolution-api:v2.3.8, fixada por digest.
+FROM evoapicloud/evolution-api@sha256:b2712c06caf333c7a7ade3bbbdd25f70c32abb74537ec75f786c24c99675deb3
+RUN rm -rf /evolution/manager/dist
+COPY --from=manager /app/dist /evolution/manager/dist
+LABEL org.opencontainers.image.source="https://github.com/giovaniquatrini/evolution-manager-v2" \
+      org.opencontainers.image.description="Evolution API 2.3.8 com o Evolution Manager (fork com a tela de chat melhorada)" \
+      org.opencontainers.image.licenses="Apache-2.0"

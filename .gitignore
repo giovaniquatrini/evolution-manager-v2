@@ -150,3 +150,5 @@ build/
 # Temporary files
 tmp/
 temp/
+# Prints crus da tela de chat (conversas reais)
+prints/raw/
