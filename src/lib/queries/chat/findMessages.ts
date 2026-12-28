@@ -1,17 +1,20 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { useQuery } from "@tanstack/react-query";
 
-import { api } from "../api";
+import { api, chatClient } from "../api";
 import { UseQueryParams } from "../types";
+import { ChatMessage, isGroupJid, summarizeMessage } from "./format";
 import { FindMessagesResponse } from "./types";
 
-interface IParams {
+/* Consulta original do Manager, usada pelo EmbedChat: mantida como estava. */
+interface ILegacyParams {
   instanceName: string;
   remoteJid: string;
 }
 
-const queryKey = (params: Partial<IParams>) => ["chats", "findMessages", JSON.stringify(params)];
+const legacyQueryKey = (params: Partial<ILegacyParams>) => ["chats", "findMessages", JSON.stringify(params)];
 
-export const findMessages = async ({ instanceName, remoteJid }: IParams) => {
+export const findMessages = async ({ instanceName, remoteJid }: ILegacyParams) => {
   const response = await api.post(`/chat/findMessages/${instanceName}`, {
     where: { key: { remoteJid } },
   });
@@ -21,12 +24,116 @@ export const findMessages = async ({ instanceName, remoteJid }: IParams) => {
   return response.data;
 };
 
-export const useFindMessages = (props: UseQueryParams<FindMessagesResponse> & Partial<IParams>) => {
+export const useFindMessages = (props: UseQueryParams<FindMessagesResponse> & Partial<ILegacyParams>) => {
   const { instanceName, remoteJid, ...rest } = props;
   return useQuery<FindMessagesResponse>({
     ...rest,
-    queryKey: queryKey({ instanceName, remoteJid }),
+    queryKey: legacyQueryKey({ instanceName, remoteJid }),
     queryFn: () => findMessages({ instanceName: instanceName!, remoteJid: remoteJid! }),
     enabled: !!instanceName && !!remoteJid,
   });
 };
+
+/* Tela de chat nova. */
+
+export const PAGE_SIZE = 40;
+
+interface IParams {
+  instanceName: string;
+  /** Os registros da conversa (@lid e telefone): todos são lidos até o mesmo instante. */
+  jids: string[];
+  /** ISO: traz mensagens até este instante (paginação para trás). */
+  before?: string | null;
+  limit?: number;
+}
+
+export type MessagesPage = {
+  messages: ChatMessage[];
+  nextBefore: string | null;
+  hasMore: boolean;
+  isGroup: boolean;
+};
+
+const findMessagesOf = async (instanceName: string, remoteJid: string, beforeIso: string, limit: number) => {
+  const response = await chatClient().post(
+    `/chat/findMessages/${encodeURIComponent(instanceName)}`,
+    {
+      where: {
+        // Na Baileys o remoteJidAlt entra como OR: traz o @lid e o telefone juntos.
+        key: { remoteJid, remoteJidAlt: remoteJid },
+        messageTimestamp: { gte: "2000-01-01T00:00:00.000Z", lte: beforeIso },
+      },
+      page: 1,
+      offset: limit,
+    },
+    { timeout: 60000 },
+  );
+  return response.data;
+};
+
+/**
+ * Uma página de mensagens, da mais nova para trás a partir de `before`.
+ * As listas de cada JID se juntam sem repetir (por key.id); reações viram selo na mensagem alvo.
+ */
+export const findMessagesPage = async ({ instanceName, jids, before, limit = PAGE_SIZE }: IParams): Promise<MessagesPage> => {
+  const beforeIso = before ?? new Date(Date.now() + 60_000).toISOString();
+  const pages = await Promise.all(jids.slice(0, 4).map((j) => findMessagesOf(instanceName, j, beforeIso, limit)));
+
+  const seen = new Map<string, any>();
+  for (const p of pages) {
+    const records = p?.messages?.records ?? (Array.isArray(p) ? p : []);
+    for (const r of records) if (r?.key?.id && !seen.has(r.key.id)) seen.set(r.key.id, r);
+  }
+  const all = [...seen.values()]
+    .map(summarizeMessage)
+    .filter((x) => x.at && x.kind !== "hidden")
+    .sort((a, b) => b.at.localeCompare(a.at));
+  const pageMsgs = all.slice(0, limit);
+  const hasMore = pages.some((p) => (p?.messages?.total ?? 0) > limit) || all.length > limit;
+
+  return {
+    messages: pageMsgs.reverse(),
+    // Próxima página: até o instante da mais antiga desta, inclusive. O timestamp da
+    // Evolution é em segundos: cortar antes perderia mensagens do mesmo segundo. A que
+    // vier repetida é descartada por key.id.
+    nextBefore: pageMsgs.length ? pageMsgs[0].at : null,
+    hasMore,
+    isGroup: isGroupJid(jids[0]),
+  };
+};
+
+const key = (instanceName?: string, jids?: string[]) => ["chats", "findMessages", "page", instanceName, (jids ?? []).join(",")];
+
+/** Página mais recente da conversa aberta; consulta a cada 5 s (o WebSocket da Evolution pode estar desligado). */
+export const useLatestMessages = ({ instanceName, jids }: Partial<IParams>) =>
+  useQuery({
+    queryKey: [...key(instanceName, jids), "latest"],
+    queryFn: () => findMessagesPage({ instanceName: instanceName!, jids: jids! }),
+    enabled: !!instanceName && !!jids?.length,
+    refetchInterval: 5_000,
+    staleTime: 3_000,
+    gcTime: 10 * 60_000,
+  });
+
+/** Mídia: a Evolution baixa da CDN do WhatsApp na hora e decifra. Mídia antiga volta erro (expirou). */
+export const useMessageMedia = ({ instanceName, messageId, enabled }: { instanceName?: string; messageId?: string; enabled: boolean }) =>
+  useQuery({
+    queryKey: ["chats", "media", instanceName, messageId],
+    queryFn: async () => {
+      const response = await chatClient().post(
+        `/chat/getBase64FromMediaMessage/${encodeURIComponent(instanceName!)}`,
+        { message: { key: { id: messageId } }, convertToMp4: false },
+        { timeout: 60000 },
+      );
+      const data = response.data ?? {};
+      if (!data.base64) throw new Error("mídia indisponível");
+      const mime = String(data.mimetype ?? "application/octet-stream")
+        .split(";")[0]
+        .trim();
+      return { url: `data:${mime};base64,${data.base64}`, mimetype: mime, fileName: (data.fileName as string | undefined) ?? null };
+    },
+    enabled: enabled && !!instanceName && !!messageId,
+    staleTime: Infinity,
+    gcTime: 10 * 60_000,
+    retry: false,
+  });

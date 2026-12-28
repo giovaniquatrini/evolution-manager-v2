@@ -51,3 +51,10 @@ apiGlobal.interceptors.request.use(
     return Promise.reject(error);
   },
 );
+
+/**
+ * Leitura da tela de chat: com a chave global do login (vale para qualquer
+ * instância, então a troca rápida de instância não depende do token gravado pelo
+ * Dashboard); sem ela (modo embutido), o token da instância, como antes.
+ */
+export const chatClient = () => (getToken(TOKEN_ID.TOKEN) ? apiGlobal : api);
