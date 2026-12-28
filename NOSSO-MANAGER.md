@@ -49,6 +49,10 @@ Detalhes técnicos:
 - Ao abrir uma instância, o chat grava `instanceName`/`instanceToken` no `localStorage`, como o Dashboard
   já faz, para o envio original usar o token da instância certa depois da troca rápida.
 
+Logo: o endereço externo que o Manager original usava (`evolution-api.com/files/evo/evolution-logo*.svg`) dá 404.
+O cabeçalho, a página inicial e o login agora usam `/assets/images/evolution-logo.png`, o logo da Evolution que já
+vem no pacote. O crédito continua visível.
+
 ## Como foi testado
 
 - `tsc` e `eslint` nos arquivos tocados: ok. `vite dev` subiu e compilou todos os módulos do chat. `vite build`: ok (~10 s).
