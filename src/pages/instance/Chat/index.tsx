@@ -1,18 +1,21 @@
 // Modificado no fork giovaniquatrini/evolution-manager-v2 (branch nosso-manager): tela de chat. Ver NOSSO-MANAGER.md.
 import "./style.css";
-import { Loader2, RefreshCw, Search, X } from "lucide-react";
+import { ChevronDown, Loader2, Menu, RefreshCw, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { TooltipWrapper } from "@/components/ui/tooltip";
 
 import { useInstance } from "@/contexts/InstanceContext";
+import { useOpenMobileMenu } from "@/contexts/MobileMenuContext";
 
 import { Conversation } from "@/lib/queries/chat/format";
 import { useConversations } from "@/lib/queries/chat/findChats";
+import { useKnownStatuses } from "@/lib/queries/chat/findMessages";
 import { useFetchInstances } from "@/lib/queries/instance/fetchInstances";
 import { TOKEN_ID } from "@/lib/queries/token";
 import { cn } from "@/lib/utils";
@@ -72,24 +75,64 @@ function InstanceRail({ current }: { current: Instance | null }) {
   );
 }
 
-function ConversationItem({ c, active, onClick }: { c: Conversation; active: boolean; onClick: () => void }) {
+/** Celular: seletor de instância em pílula (no lugar da barra de avatares). */
+function InstancePicker({ current, summary }: { current: Instance | null; summary: string }) {
+  const navigate = useNavigate();
+  const { data: instances } = useFetchInstances({ refetchInterval: 30_000, staleTime: 10_000 });
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" className="flex min-w-0 max-w-[70%] items-center gap-2 rounded-full border border-primary/60 px-3 py-1.5 text-sm font-medium text-primary">
+          <span className={cn("inline-block h-2 w-2 shrink-0 rounded-full", statusColor(current?.connectionStatus))} />
+          <span className="truncate">{current?.name ?? "…"}</span>
+          <ChevronDown className="h-4 w-4 shrink-0" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-[70dvh] w-72 overflow-y-auto">
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{summary}</DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {(instances ?? []).map((i) => {
+          const active = current?.id === i.id;
+          return (
+            <DropdownMenuItem key={i.id} onSelect={() => !active && navigate(`/manager/instance/${i.id}/chat`)} className={cn("gap-3 py-2", active && "bg-muted")}>
+              <span className="relative shrink-0">
+                <ChatAvatar name={i.profileName || i.name} src={i.profilePicUrl} className="h-8 w-8" />
+                <span className={cn("absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-background", statusColor(i.connectionStatus))} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm">{i.name}</span>
+                <span className="block text-xs text-muted-foreground">{statusLabel(i.connectionStatus)}</span>
+              </span>
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ConversationItem({ c, active, onClick, status }: { c: Conversation; active: boolean; onClick: () => void; status: string | null }) {
   const last = c.last;
   return (
-    <button type="button" onClick={onClick} className={cn("chat-item flex w-full items-center gap-3 rounded-md px-2 py-2 text-left transition-colors", active && "active")}>
-      <ChatAvatar name={c.title} src={c.avatar} group={c.type === "group"} />
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn("chat-item flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left transition-colors md:px-2 md:py-2", active && "active")}>
+      <ChatAvatar name={c.title} src={c.avatar} group={c.type === "group"} className="h-12 w-12 md:h-10 md:w-10" />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className="chat-name flex-1 truncate text-sm font-medium">{c.title}</span>
-          <span className={cn("shrink-0 text-[11px]", c.unread > 0 ? "font-semibold text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")}>{fmtListDate(c.lastAt)}</span>
+          <span className="chat-name flex-1 truncate text-base font-medium md:text-sm">{c.title}</span>
+          <span className={cn("shrink-0 text-xs md:text-[11px]", c.unread > 0 ? "font-semibold text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")}>{fmtListDate(c.lastAt)}</span>
         </div>
         <div className="flex items-center gap-1">
-          {last?.fromMe && <StatusTicks status={last.status} className="shrink-0 text-muted-foreground" />}
-          <span className="chat-text flex-1 truncate text-xs text-muted-foreground">
+          {last?.fromMe && <StatusTicks status={status} className="shrink-0 text-muted-foreground" />}
+          <span className="chat-text flex-1 truncate text-sm text-muted-foreground md:text-xs">
             {last?.author && !last.fromMe ? <span className="chat-name">{last.author}: </span> : null}
             {last?.text ?? ""}
           </span>
           {c.unread > 0 && (
-            <span className="ml-1 flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 px-1.5 text-[11px] font-semibold text-white">
+            <span className="ml-1 flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-emerald-500 px-1.5 text-xs font-semibold text-white md:h-5 md:min-w-5 md:text-[11px]">
               {c.unread > 99 ? "99+" : c.unread}
             </span>
           )}
@@ -120,6 +163,9 @@ function Chat() {
   }, [instance?.name, instance?.token]);
 
   const { conversations, isLoading, isError, isFetching, refetch } = useConversations({ instanceName: instance?.name });
+  // Estado real das mensagens já carregadas nesta sessão (a prévia do findChats não sabe).
+  const knownStatus = useKnownStatuses(instance?.name);
+  const openMenu = useOpenMobileMenu();
 
   const counts = useMemo(
     () => ({
@@ -165,37 +211,59 @@ function Chat() {
     }
   };
 
-  const list = (
-    <div className="flex h-full flex-col bg-background text-foreground">
+  const summary = `${statusLabel(instance?.connectionStatus)} · ${counts.all} conversas`;
+  const refreshButton = (
+    <Button variant="ghost" size="icon" className="h-8 w-8" title="Atualizar" onClick={() => refetch()} disabled={isFetching}>
+      {isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+    </Button>
+  );
+
+  // Celular: uma linha só (instância à esquerda; atualizar e menu à direita).
+  const top = !isMD ? (
+    <div className="flex items-center gap-1 px-3 pb-1 pt-2">
+      <InstancePicker current={instance} summary={summary} />
+      <div className="ml-auto flex items-center gap-1">
+        {refreshButton}
+        <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Menu" onClick={openMenu}>
+          <Menu className="h-5 w-5" />
+        </Button>
+      </div>
+    </div>
+  ) : (
+    <>
       <InstanceRail current={instance} />
       <div className="flex items-center gap-2 px-2">
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold">{instance?.name ?? "…"}</div>
           <div className="flex items-center gap-1 text-xs text-muted-foreground">
             <span className={cn("inline-block h-2 w-2 rounded-full", statusColor(instance?.connectionStatus))} />
-            {statusLabel(instance?.connectionStatus)} · {counts.all} conversas
+            {summary}
           </div>
         </div>
-        <Button variant="ghost" size="icon" className="h-8 w-8" title="Atualizar" onClick={() => refetch()} disabled={isFetching}>
-          {isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-        </Button>
+        {refreshButton}
       </div>
-      <div className="relative px-2 pt-2">
-        <Search className="pointer-events-none absolute left-4 top-1/2 mt-1 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+    </>
+  );
+
+  const list = (
+    <div className="flex h-full flex-col bg-background text-foreground">
+      {top}
+      <div className="relative px-3 pt-1 md:px-2 md:pt-2">
+        <Search className="pointer-events-none absolute left-5 top-1/2 mt-0.5 h-4 w-4 -translate-y-1/2 text-muted-foreground md:left-4 md:mt-1" />
         <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por nome ou número" className="h-9 pl-8 pr-8" />
         {query && (
-          <button type="button" className="absolute right-4 top-1/2 mt-1 -translate-y-1/2 text-muted-foreground" onClick={() => setQuery("")} aria-label="Limpar">
+          <button type="button" className="absolute right-5 top-1/2 mt-0.5 -translate-y-1/2 text-muted-foreground md:right-4 md:mt-1" onClick={() => setQuery("")} aria-label="Limpar">
             <X className="h-4 w-4" />
           </button>
         )}
       </div>
-      <div className="flex flex-wrap gap-1.5 px-2 py-2">
+      <div className="no-scrollbar flex gap-1.5 overflow-x-auto px-3 py-2 md:flex-wrap md:overflow-visible md:px-2">
         {FILTERS.map((f) => (
           <button
             key={f.id}
             type="button"
             onClick={() => setFilter(f.id)}
-            className={cn("rounded-full border px-3 py-1 text-xs transition-colors", filter === f.id ? "border-primary bg-primary text-primary-foreground" : "border-border hover:bg-muted")}>
+            className={cn("shrink-0 rounded-full border px-3 py-1 text-xs transition-colors", filter === f.id ? "border-primary bg-primary text-primary-foreground" : "border-border hover:bg-muted")}>
             {f.label}
             {f.id !== "all" && counts[f.id] > 0 ? <span className="ml-1 opacity-70">{counts[f.id]}</span> : null}
           </button>
@@ -218,7 +286,13 @@ function Chat() {
           <p className="px-3 py-6 text-center text-sm text-muted-foreground">{query || filter !== "all" ? "Nada encontrado." : "Nenhuma conversa nesta instância."}</p>
         )}
         {visible.map((c) => (
-          <ConversationItem key={c.id} c={c} active={!!current && current.id === c.id} onClick={() => handleChat(c)} />
+          <ConversationItem
+            key={c.id}
+            c={c}
+            active={!!current && current.id === c.id}
+            onClick={() => handleChat(c)}
+            status={(c.last?.id && knownStatus.get(c.last.id)) || c.last?.status || null}
+          />
         ))}
       </div>
     </div>
@@ -239,7 +313,8 @@ function Chat() {
 
   // Celular: uma coluna por vez.
   if (!isMD) {
-    return <div className="h-[calc(100vh-160px)] overflow-hidden">{remoteJid ? conversation : list}</div>;
+    // Tela inteira; dvh para a barra do navegador não cortar o campo de digitar.
+    return <div className="h-[100dvh] overflow-hidden">{remoteJid ? conversation : list}</div>;
   }
 
   return (

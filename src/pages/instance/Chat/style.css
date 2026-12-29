@@ -74,3 +74,11 @@
   max-height: calc(100vh - 110px);
   padding-top: 50px;
 }
+
+/* Filtros no celular: uma linha que rola para o lado, sem barra de rolagem. */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

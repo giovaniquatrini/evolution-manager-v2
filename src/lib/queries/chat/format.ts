@@ -45,6 +45,8 @@ export type ChatMessage = {
 };
 
 export type ChatPreview = {
+  /** key.id da última mensagem: liga a prévia ao estado real, se a conversa já foi carregada. */
+  id: string | null;
   fromMe: boolean;
   author: string | null;
   kind: MessageKind;
@@ -238,6 +240,29 @@ function thumbOf(n: any): string | null {
   return null;
 }
 
+/** Ordem de entrega no WhatsApp; ERROR fica à parte. */
+const STATUS_RANK: Record<string, number> = { PENDING: 0, SERVER_ACK: 1, DELIVERY_ACK: 2, READ: 3, PLAYED: 4 };
+
+/**
+ * Estado de entrega a partir dos MessageUpdate: o mais avançado, não o último da lista
+ * (a Evolution devolve fora de ordem: DELIVERY_ACK, READ, DELIVERY_ACK é "lida").
+ * ERROR só vale se nenhum update disser que a mensagem chegou ao servidor ou além.
+ * Sem updates, `fallback` (o `status` do próprio registro, como vem pelo WebSocket).
+ */
+export function bestStatus(updates: unknown, fallback?: string | null): string | null {
+  let best: string | null = null;
+  let error = false;
+  for (const u of Array.isArray(updates) ? updates : []) {
+    const s = String((u as { status?: unknown })?.status ?? "").toUpperCase();
+    if (s === "ERROR") error = true;
+    else if (s in STATUS_RANK && (best === null || STATUS_RANK[s] > STATUS_RANK[best])) best = s;
+  }
+  if (best && best !== "PENDING") return best;
+  if (error) return "ERROR";
+  if (best) return best;
+  return fallback ? String(fallback).toUpperCase() : null;
+}
+
 /** Registro cru da Evolution → o que a tela precisa. */
 export function summarizeMessage(record: any): ChatMessage {
   const key = record?.key ?? {};
@@ -247,7 +272,6 @@ export function summarizeMessage(record: any): ChatMessage {
   const pushName = record?.pushName && !isNumericName(record.pushName) && record.pushName !== "Você" ? record.pushName : null;
   const mk = MEDIA_KEYS.find((k) => c?.[k]);
   const ctx = c?.extendedTextMessage?.contextInfo ?? (mk ? c[mk]?.contextInfo : undefined) ?? record?.contextInfo;
-  const updates = Array.isArray(record?.MessageUpdate) ? record.MessageUpdate : [];
 
   const out: ChatMessage = {
     id: key.id ?? record?.id,
@@ -258,7 +282,7 @@ export function summarizeMessage(record: any): ChatMessage {
     authorKey: key.fromMe ? null : (authorPhone ?? key.participant ?? null),
     kind,
     text: bodyText(c, kind),
-    status: updates.length ? updates[updates.length - 1].status : (record?.status ?? null),
+    status: bestStatus(record?.MessageUpdate, record?.status ?? null),
   };
 
   if (mk) {
@@ -295,12 +319,16 @@ export function summarizeMessage(record: any): ChatMessage {
 function previewOf(last: any, group: boolean): ChatPreview {
   const key = last?.key ?? {};
   const pushName = last?.pushName && last.pushName !== "Você" && !isNumericName(last.pushName) ? last.pushName : null;
+  // O findChats devolve `status: "PENDING"` em toda última mensagem, mesmo entregue e lida,
+  // e sem MessageUpdate: esse PENDING não diz nada e não vira relógio na lista.
+  const own = last?.status && String(last.status).toUpperCase() !== "PENDING" ? last.status : null;
   return {
+    id: key.id ?? null,
     fromMe: Boolean(key.fromMe),
     author: key.fromMe ? "Você" : group ? pushName : null,
     kind: classify(last?.message),
     text: truncate(extractText(last?.message), 120),
-    status: last?.status ?? null,
+    status: bestStatus(last?.MessageUpdate, own),
   };
 }
 

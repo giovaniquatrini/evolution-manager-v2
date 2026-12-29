@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Modificado no fork giovaniquatrini/evolution-manager-v2 (branch nosso-manager): tela de chat. Ver NOSSO-MANAGER.md.
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 
 import { api, chatClient } from "../api";
 import { UseQueryParams } from "../types";
@@ -115,6 +116,31 @@ export const useLatestMessages = ({ instanceName, jids }: Partial<IParams>) =>
     staleTime: 3_000,
     gcTime: 10 * 60_000,
   });
+
+/**
+ * Estado real das mensagens que a tela já tem em cache (conversas abertas nesta sessão),
+ * por key.id. A lista usa para a prévia: nenhuma consulta nova, só o que já foi lido.
+ */
+export const useKnownStatuses = (instanceName?: string) => {
+  const client = useQueryClient();
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (!instanceName) return;
+    return client.getQueryCache().subscribe((ev) => {
+      const k = ev?.query?.queryKey;
+      if (ev?.type === "updated" && Array.isArray(k) && k[2] === "page" && k[3] === instanceName) setVersion((v) => v + 1);
+    });
+  }, [client, instanceName]);
+  return useMemo(() => {
+    const map = new Map<string, string>();
+    if (!instanceName) return map;
+    for (const [, page] of client.getQueriesData<MessagesPage>({ queryKey: ["chats", "findMessages", "page", instanceName] })) {
+      for (const m of page?.messages ?? []) if (m.id && m.status) map.set(m.id, m.status);
+    }
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, instanceName, version]);
+};
 
 /** Mídia: a Evolution baixa da CDN do WhatsApp na hora e decifra. Mídia antiga volta erro (expirou). */
 export const useMessageMedia = ({ instanceName, messageId, enabled }: { instanceName?: string; messageId?: string; enabled: boolean }) =>
